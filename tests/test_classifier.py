@@ -4,8 +4,6 @@ Tests for the multi-tier AttentionClassifier.
 Tests the pipeline orchestration without real LLM calls by using stubs.
 """
 
-import pytest
-
 from src.core.classifier import AttentionClassifier, _parse_category
 from src.models.database import MessageCategory, ProcessingTier
 from src.models.schemas import SlackMessageEvent

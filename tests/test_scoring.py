@@ -2,8 +2,6 @@
 Tests for the Attention Scoring model.
 """
 
-import pytest
-
 from src.core.scoring import compute_attention_score, sla_tier_for_score
 from src.models.database import MessageCategory
 

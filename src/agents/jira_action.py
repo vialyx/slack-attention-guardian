@@ -11,7 +11,7 @@ Integrates with the LLM client to draft rich ticket descriptions.
 from __future__ import annotations
 
 import logging
-from typing import Optional
+from typing import Any, Optional
 
 from sqlalchemy.orm import Session
 
@@ -156,10 +156,69 @@ class JiraActionAgent:
             f"*Title:* {draft['title']}\n"
             f"*Priority:* {draft.get('priority', 'Medium')}\n"
             f"*Description:* {draft['description'][:300]}\n\n"
-            f"React with ✅ to create, ❌ to dismiss."
+            "Choose an action below to create or dismiss this ticket."
         )
-        self._slack.send_dm(target_user, message)
+        self._slack.send_dm(
+            target_user,
+            message,
+            blocks=self._build_approval_blocks(ticket_db_id, message),
+        )
         logger.info("Approval request sent for ticket #%d", ticket_db_id)
+
+    def _build_approval_blocks(self, ticket_db_id: int, fallback_text: str) -> list[dict[str, Any]]:
+        """Build Slack Block Kit controls for Jira approval and dismissal."""
+        return [
+            {
+                "type": "section",
+                "text": {
+                    "type": "mrkdwn",
+                    "text": fallback_text,
+                },
+            },
+            {
+                "type": "actions",
+                "elements": [
+                    {
+                        "type": "button",
+                        "action_id": f"jira_approve_{ticket_db_id}",
+                        "style": "primary",
+                        "text": {
+                            "type": "plain_text",
+                            "text": "Create ticket",
+                        },
+                        "value": str(ticket_db_id),
+                    },
+                    {
+                        "type": "button",
+                        "action_id": f"jira_reject_{ticket_db_id}",
+                        "style": "danger",
+                        "text": {
+                            "type": "plain_text",
+                            "text": "Dismiss",
+                        },
+                        "value": str(ticket_db_id),
+                        "confirm": {
+                            "title": {
+                                "type": "plain_text",
+                                "text": "Dismiss suggestion?",
+                            },
+                            "text": {
+                                "type": "mrkdwn",
+                                "text": "This will mark the Jira suggestion as rejected.",
+                            },
+                            "confirm": {
+                                "type": "plain_text",
+                                "text": "Dismiss",
+                            },
+                            "deny": {
+                                "type": "plain_text",
+                                "text": "Cancel",
+                            },
+                        },
+                    },
+                ],
+            },
+        ]
 
     def approve_ticket(self, ticket_db_id: int) -> Optional[str]:
         """Approve and create a pending Jira ticket."""
@@ -180,3 +239,13 @@ class JiraActionAgent:
             )
             logger.info("Approved and created Jira ticket: %s", issue_key)
         return issue_key
+
+    def reject_ticket(self, ticket_db_id: int) -> bool:
+        """Dismiss a pending Jira ticket suggestion."""
+        ticket = self._ticket_repo.get_by_id(ticket_db_id)
+        if not ticket or ticket.status != JiraTicketStatus.pending_approval:
+            return False
+
+        self._ticket_repo.update_status(ticket_db_id, JiraTicketStatus.rejected)
+        logger.info("Rejected Jira ticket suggestion #%d", ticket_db_id)
+        return True

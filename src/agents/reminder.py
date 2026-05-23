@@ -11,10 +11,10 @@ Orchestrates intelligent reminders:
 from __future__ import annotations
 
 import logging
+from collections import defaultdict
 from datetime import datetime, timedelta
 from typing import List, Optional
 
-import pytz
 from sqlalchemy.orm import Session
 
 from src.config import get_settings
@@ -22,6 +22,7 @@ from src.integrations.slack_client import SlackClient
 from src.models.database import ActionItem, ReminderStatus
 from src.repositories.action_item_repo import ActionItemRepository
 from src.repositories.support_repos import ReminderRepository
+from src.utils.timezone import is_work_hours
 
 logger = logging.getLogger(__name__)
 
@@ -63,17 +64,8 @@ class ReminderAgent:
         }
 
         sent = 0
-        target_user = settings.daily_summary_target_user_id
-        if not target_user:
-            logger.warning("No DAILY_SUMMARY_TARGET_USER_ID configured — skipping reminders")
-            return 0
-
-        # Check daily cap
-        today_count = self._reminder_repo.count_sent_today_for_user(target_user)
         daily_cap = 10  # sensible default
-        if today_count >= daily_cap:
-            logger.info("Daily reminder cap reached for %s (%d)", target_user, today_count)
-            return 0
+        now_utc = datetime.utcnow()
 
         # Collect all pending action items that need a reminder
         pending: List[ActionItem] = self._action_repo.get_all_pending()
@@ -86,9 +78,9 @@ class ReminderAgent:
             backoff_idx = min(item.reminder_count, len(_BACKOFF_MULTIPLIERS) - 1)
             effective_sla = sla_minutes * _BACKOFF_MULTIPLIERS[backoff_idx]
 
-            item_age = (datetime.utcnow() - item.created_at).total_seconds() / 60
+            item_age = (now_utc - item.created_at).total_seconds() / 60
             if item.last_reminded_at:
-                time_since_last = (datetime.utcnow() - item.last_reminded_at).total_seconds() / 60
+                time_since_last = (now_utc - item.last_reminded_at).total_seconds() / 60
                 if time_since_last < effective_sla:
                     continue
             elif item_age < sla_minutes:
@@ -99,12 +91,33 @@ class ReminderAgent:
         if not to_remind:
             return 0
 
-        # Group and send
-        reminder_text = self._build_reminder_text(to_remind)
-        if reminder_text:
+        # Group and send by target user
+        grouped_items: dict[str, List[ActionItem]] = defaultdict(list)
+        for item in to_remind:
+            target_user = self._resolve_target_user_id(item)
+            if not target_user:
+                logger.warning("No reminder target configured for action item %s", item.id)
+                continue
+            grouped_items[target_user].append(item)
+
+        for target_user, user_items in grouped_items.items():
+            today_count = self._reminder_repo.count_sent_today_for_user(target_user)
+            if today_count >= daily_cap:
+                logger.info("Daily reminder cap reached for %s (%d)", target_user, today_count)
+                continue
+
+            available_slots = max(daily_cap - today_count, 0)
+            if available_slots == 0:
+                continue
+
+            batch = user_items[:available_slots]
+            reminder_text = self._build_reminder_text(batch)
+            if not reminder_text:
+                continue
+
             success = self._slack.send_dm(target_user, reminder_text)
             if success:
-                for item in to_remind:
+                for item in batch:
                     self._action_repo.record_reminder_sent(item.id)
                     self._reminder_repo.create(
                         target_user_id=target_user,
@@ -112,14 +125,20 @@ class ReminderAgent:
                         slack_channel_id=item.slack_channel_id,
                         slack_ts=item.slack_ts,
                         reminder_text=reminder_text,
-                        scheduled_at=datetime.utcnow(),
-                        sent_at=datetime.utcnow(),
+                        scheduled_at=now_utc,
+                        sent_at=now_utc,
                         status=ReminderStatus.sent,
                     )
-                sent = len(to_remind)
-                logger.info("Sent grouped reminder for %d items to %s", sent, target_user)
+                sent += len(batch)
+                logger.info("Sent grouped reminder for %d items to %s", len(batch), target_user)
 
         return sent
+
+    def _resolve_target_user_id(self, item: ActionItem) -> Optional[str]:
+        """Resolve who should receive a reminder for the given action item."""
+        if item.assigned_to_user_id:
+            return item.assigned_to_user_id
+        return self._settings.daily_summary_target_user_id or None
 
     def _build_reminder_text(self, items: List[ActionItem]) -> str:
         """Build a grouped, readable reminder message."""
@@ -149,9 +168,8 @@ class ReminderAgent:
     def _is_work_hours(self) -> bool:
         """Check if current time is within configured work hours."""
         settings = self._settings
-        try:
-            tz = pytz.timezone(settings.user_timezone)
-        except pytz.UnknownTimeZoneError:
-            tz = pytz.UTC
-        now_local = datetime.now(tz)
-        return settings.work_hours_start <= now_local.hour < settings.work_hours_end
+        return is_work_hours(
+            settings.user_timezone,
+            settings.work_hours_start,
+            settings.work_hours_end,
+        )

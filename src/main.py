@@ -20,6 +20,7 @@ import logging
 import time
 from contextlib import asynccontextmanager
 from typing import Any, Dict, List
+from urllib.parse import parse_qs
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
 from sqlalchemy.orm import Session
@@ -180,12 +181,7 @@ async def slack_events(request: Request, db: Session = Depends(get_db)):
     body = await request.body()
 
     # Verify Slack signature (skipped in dev if signing secret not set)
-    try:
-        _verify_slack_signature(request, body)
-    except HTTPException:
-        raise
-    except Exception:
-        pass  # Best-effort in non-production
+    _verify_slack_signature(request, body)
 
     payload: Dict[str, Any] = json.loads(body)
 
@@ -245,18 +241,13 @@ async def slack_events(request: Request, db: Session = Depends(get_db)):
 async def slack_interactions(request: Request, db: Session = Depends(get_db)):
     """Handle Slack interactive component payloads (button clicks, etc.)."""
     body = await request.body()
-    try:
-        _verify_slack_signature(request, body)
-    except HTTPException:
-        raise
-    except Exception:
-        pass
+    _verify_slack_signature(request, body)
 
-    form_data = await request.form()
-    raw_payload = form_data.get("payload", "{}")
+    form_data = parse_qs(body.decode("utf-8"))
+    raw_payload = form_data.get("payload", ["{}"])[0]
     payload = json.loads(raw_payload)
 
-    # Handle Jira approval buttons (future: extend with action_id routing)
+    # Handle Jira approval buttons
     actions = payload.get("actions", [])
     for action in actions:
         action_id = action.get("action_id", "")
@@ -266,6 +257,14 @@ async def slack_interactions(request: Request, db: Session = Depends(get_db)):
             key = jira_agent.approve_ticket(ticket_id)
             if key:
                 return {"text": f"✅ Jira ticket {key} created!"}
+            return {"text": "⚠️ Jira ticket could not be approved."}
+        if action_id.startswith("jira_reject_"):
+            ticket_id = int(action_id.split("_")[-1])
+            jira_agent = JiraActionAgent(db)
+            success = jira_agent.reject_ticket(ticket_id)
+            if success:
+                return {"text": "🗑️ Jira ticket suggestion dismissed."}
+            return {"text": "⚠️ Jira ticket could not be dismissed."}
 
     return Response(status_code=status.HTTP_200_OK)
 

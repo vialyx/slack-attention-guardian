@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import enum
 from datetime import datetime
+from pathlib import Path
 
 from sqlalchemy import (
     Boolean,
@@ -219,6 +220,9 @@ def _build_engine():
     connect_args = {}
     if url.startswith("sqlite"):
         connect_args = {"check_same_thread": False}
+        db_path = url.replace("sqlite:///", "", 1)
+        if db_path and db_path != ":memory:":
+            Path(db_path).expanduser().resolve().parent.mkdir(parents=True, exist_ok=True)
     return create_engine(url, connect_args=connect_args, echo=(settings.app_env == "development"))
 
 

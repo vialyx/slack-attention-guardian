@@ -81,7 +81,7 @@ A lightweight, cost-efficient autonomous AI agent that acts as a proactive **Att
 - **Jira Integration** — Suggests or auto-creates Jira tickets from Slack conversations (configurable mode)
 - **Memory & Context** — Maintains compressed thread contexts to avoid re-sending full history to LLMs
 - **Cost Efficiency** — Tracks AI call volume, tokens, and estimated USD cost daily
-- **Smart Reminders** — Groups related items, respects work hours/timezones, applies backoff to avoid spam
+- **Smart Reminders** — Groups related items, routes them to assignees, respects work hours/timezones, applies backoff to avoid spam
 - **Security** — Slack signature verification, least-privilege, encrypted secrets via environment variables
 
 ---
@@ -167,7 +167,7 @@ All configuration is via environment variables. See [`.env.example`](.env.exampl
 | `SLACK_SIGNING_SECRET` | For webhook signature verification | required |
 | `OPENAI_API_KEY` | OpenAI key (optional — disables AI tiers if absent) | optional |
 | `JIRA_BASE_URL` | e.g. `https://your-org.atlassian.net` | optional |
-| `JIRA_MODE` | `approval` (ask first) or `auto` (create immediately) | `approval` |
+| `JIRA_MODE` | `approval` (send Slack approval buttons) or `auto` (create immediately) | `approval` |
 | `DATABASE_URL` | SQLite or PostgreSQL URL | `sqlite:///./data/guardian.db` |
 | `USER_TIMEZONE` | Your local timezone (e.g. `America/New_York`) | `UTC` |
 | `WORK_HOURS_START` | Start of work hours (0-23) | `9` |
@@ -247,6 +247,9 @@ slack-attention-guardian/
 │   ├── test_heuristics.py         # Tier 1 classifier tests (43 cases)
 │   ├── test_scoring.py            # Attention scoring model tests
 │   ├── test_classifier.py         # Multi-tier pipeline tests
+│   ├── test_database.py           # Database engine setup tests
+│   ├── test_jira_action.py        # Jira approval flow helper tests
+│   ├── test_reminder.py           # Reminder recipient routing tests
 │   └── test_timezone.py           # Work-hours utility tests
 ├── Dockerfile
 ├── docker-compose.yml
@@ -260,7 +263,7 @@ slack-attention-guardian/
 
 ```bash
 pytest tests/ -v
-# 61 tests, all passing
+# 66 tests, all passing
 ```
 
 ---
