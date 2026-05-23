@@ -1,0 +1,33 @@
+version: "3.9"
+
+services:
+  guardian:
+    build: .
+    container_name: slack-attention-guardian
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    volumes:
+      - guardian_data:/app/data
+    env_file:
+      - .env
+    environment:
+      - DATABASE_URL=sqlite:////app/data/guardian.db
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+
+  # Optional Redis — uncomment when REDIS_URL is set in .env
+  # redis:
+  #   image: redis:7-alpine
+  #   container_name: guardian-redis
+  #   restart: unless-stopped
+  #   ports:
+  #     - "6379:6379"
+  #   command: redis-server --save 60 1 --loglevel warning
+
+volumes:
+  guardian_data:
